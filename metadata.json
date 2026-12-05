@@ -1,0 +1,6 @@
+{
+  "name": "CA2 DCN Evaluator",
+  "description": "Faculty evaluation workbench and Google Apps Script repair suite for MCA Data Communication and Networks CA2 case study submissions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
