@@ -28,7 +28,6 @@ import {
 
 interface SubmissionsWorkbenchProps {
   submissions: StudentSubmission[];
-  detectedOverwrittenHeader: boolean;
   sourceLabel: string;
   initialSheetUrl: string;
   onUpdateSubmission: (updated: StudentSubmission) => void;
@@ -90,7 +89,6 @@ function StatusDisplay({ status }: { status: EvaluationStatus }) {
 
 export function SubmissionsWorkbench({
   submissions,
-  detectedOverwrittenHeader,
   sourceLabel,
   initialSheetUrl,
   onUpdateSubmission,
@@ -731,16 +729,6 @@ export function SubmissionsWorkbench({
             <span className="text-red-700">
               Restricted / Unreachable: {batchProgress.blocked}
             </span>
-          </div>
-        </div>
-      )}
-
-      {detectedOverwrittenHeader && (
-        <div className="mb-6 flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50/70 px-4 py-3 text-xs text-amber-950">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-          <div className="leading-relaxed">
-            <span className="font-semibold">Recovered shifted sheet columns:</span>{' '}
-            Your sheet had Case Study Document Drive links in Column G even though its header was overwritten with <span className="font-mono">Problem Definition (10)</span>. Both Drive files have been mapped cleanly for each student, and exporting CSV will restore Column G and place grades in Columns H–O.
           </div>
         </div>
       )}

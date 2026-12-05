@@ -156,7 +156,6 @@ export default function App() {
         ) : activeTab === 'submissions' ? (
           <SubmissionsWorkbench
             submissions={parseState.submissions}
-            detectedOverwrittenHeader={parseState.detectedOverwrittenHeader}
             sourceLabel={parseState.sourceLabel}
             initialSheetUrl={savedSheetUrl}
             onUpdateSubmission={handleUpdateSubmission}
