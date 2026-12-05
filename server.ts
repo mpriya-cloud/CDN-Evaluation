@@ -15,6 +15,33 @@ const MAX_INLINE_BYTES = 18 * 1024 * 1024;
 
 app.use(express.json({ limit: '25mb' }));
 
+app.use((req, res, next) => {
+  const allowedOrigin = process.env.ALLOWED_ORIGIN?.trim();
+  if (allowedOrigin) {
+    const requestOrigin = req.headers.origin;
+    if (allowedOrigin === '*') {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    } else if (
+      requestOrigin &&
+      allowedOrigin
+        .split(',')
+        .map((o) => o.trim().replace(/\/+$/, ''))
+        .includes(requestOrigin.replace(/\/+$/, ''))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 interface MediaPayload {
   mimeType: string;
   base64Data: string;

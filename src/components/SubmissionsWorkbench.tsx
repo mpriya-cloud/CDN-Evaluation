@@ -17,6 +17,7 @@ import {
   Upload,
   Video,
 } from 'lucide-react';
+import { apiUrl } from '../lib/api';
 import { getDrivePreviewUrl, getDriveViewUrl } from '../lib/csv';
 import {
   EvaluationStatus,
@@ -196,7 +197,7 @@ export function SubmissionsWorkbench({
   const evaluateStudentFromDrive = async (
     student: StudentSubmission
   ): Promise<{ ok: boolean; error?: string }> => {
-    const res = await fetch('/api/evaluate-drive', {
+    const res = await fetch(apiUrl('/api/evaluate-drive'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -314,7 +315,7 @@ export function SubmissionsWorkbench({
     setBatchProgress(null);
 
     try {
-      const res = await fetch('/api/load-sheet', {
+      const res = await fetch(apiUrl('/api/load-sheet'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sheetUrl: url }),
@@ -513,7 +514,7 @@ export function SubmissionsWorkbench({
     setAiError(null);
 
     try {
-      const res = await fetch('/api/evaluate', {
+      const res = await fetch(apiUrl('/api/evaluate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
