@@ -15,34 +15,8 @@ const MAX_INLINE_BYTES = 18 * 1024 * 1024;
 
 app.use(express.json({ limit: '25mb' }));
 
-function normalizeOrigin(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed === '*') return trimmed;
-  try {
-    return new URL(trimmed).origin;
-  } catch {
-    return trimmed.replace(/\/+$/, '');
-  }
-}
-
 app.use((req, res, next) => {
-  const configured = process.env.ALLOWED_ORIGIN?.trim();
-  const requestOrigin = req.headers.origin;
-
-  if (!configured || configured === '*') {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-  } else {
-    const allowedList = configured
-      .split(',')
-      .map(normalizeOrigin)
-      .filter(Boolean);
-
-    if (requestOrigin && allowedList.includes(normalizeOrigin(requestOrigin))) {
-      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
-      res.setHeader('Vary', 'Origin');
-    }
-  }
-
+  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
   res.setHeader('Access-Control-Max-Age', '86400');
