@@ -17,7 +17,7 @@ import {
   Upload,
   Video,
 } from 'lucide-react';
-import { apiUrl } from '../lib/api';
+import { fetchApiJson } from '../lib/api';
 import { getDrivePreviewUrl, getDriveViewUrl } from '../lib/csv';
 import {
   EvaluationStatus,
@@ -197,7 +197,15 @@ export function SubmissionsWorkbench({
   const evaluateStudentFromDrive = async (
     student: StudentSubmission
   ): Promise<{ ok: boolean; error?: string }> => {
-    const res = await fetch(apiUrl('/api/evaluate-drive'), {
+    const { ok, data } = await fetchApiJson<{
+      problem_definition?: number;
+      environmental_description?: number;
+      methodology?: number;
+      result?: number;
+      simulator_demo?: number;
+      total?: number;
+      remarks?: string;
+    }>('/api/evaluate-drive', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -209,8 +217,7 @@ export function SubmissionsWorkbench({
       }),
     });
 
-    const data = await res.json();
-    if (!res.ok) {
+    if (!ok) {
       const errorMessage = data.error || 'Unable to auto-evaluate Drive links.';
       onUpdateSubmission({
         ...student,
@@ -315,14 +322,16 @@ export function SubmissionsWorkbench({
     setBatchProgress(null);
 
     try {
-      const res = await fetch(apiUrl('/api/load-sheet'), {
+      const { ok, data } = await fetchApiJson<{
+        csvText: string;
+        spreadsheetId: string;
+      }>('/api/load-sheet', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sheetUrl: url }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
+      if (!ok) {
         throw new Error(data.error || 'Unable to load Google Sheet.');
       }
 
@@ -514,7 +523,15 @@ export function SubmissionsWorkbench({
     setAiError(null);
 
     try {
-      const res = await fetch(apiUrl('/api/evaluate'), {
+      const { ok, data } = await fetchApiJson<{
+        problem_definition?: number;
+        environmental_description?: number;
+        methodology?: number;
+        result?: number;
+        simulator_demo?: number;
+        total?: number;
+        remarks?: string;
+      }>('/api/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -540,8 +557,7 @@ export function SubmissionsWorkbench({
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
+      if (!ok) {
         throw new Error(data.error || 'AI evaluation failed.');
       }
 

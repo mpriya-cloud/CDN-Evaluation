@@ -5,9 +5,9 @@ import { ActiveTab, TopBar } from './components/TopBar';
 import { exportSubmissionsToCsv, parseSubmissionsCsv } from './lib/csv';
 import { ParseResult, StudentSubmission } from './types';
 
-const STORAGE_KEY = 'ca2_dcn_evaluator_state_v1';
+const STORAGE_KEY = 'ca2_dcn_evaluator_state_v2';
 const SHEET_URL_KEY = 'ca2_dcn_sheet_url_v1';
-const DEFAULT_ASSET_URL = `${import.meta.env.BASE_URL}assets/aistudio/MCA_CIA_2__Responses__06c7587f`;
+const DEFAULT_ASSET_URL = `${import.meta.env.BASE_URL}assets/aistudio/MCA_CIA_2__Responses__ba35b53f`;
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('submissions');
