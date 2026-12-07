@@ -1,4 +1,11 @@
-import { EvaluationStatus, ParseResult, StudentSubmission } from '../types';
+import {
+  EvaluationStatus,
+  ParseResult,
+  RubricCriterion,
+  StudentSubmission,
+  SubjectConfig,
+} from '../types';
+import { DEFAULT_DCN_CRITERIA, getSubjectMaxMarks } from './subjects';
 
 export function extractDriveFileId(url: string): string | null {
   if (!url) return null;
@@ -66,13 +73,13 @@ export function parseCsvRows(text: string): string[][] {
   return rows.filter((row) => row.some((cell) => cell.trim() !== ''));
 }
 
-function parseScoreCell(value: string | undefined): number | '' {
+function parseScoreCell(value: string | undefined, maxMarks: number): number | '' {
   if (!value) return '';
   const trimmed = value.trim();
   if (!trimmed) return '';
   const parsed = Number(trimmed);
   if (!Number.isFinite(parsed)) return '';
-  return Math.max(0, Math.min(10, parsed));
+  return Math.max(0, Math.min(maxMarks, parsed));
 }
 
 function normalizeStatus(value: string | undefined): EvaluationStatus {
@@ -95,7 +102,18 @@ function findHeaderIndex(headers: string[], keywords: string[]): number {
   });
 }
 
-export function parseSubmissionsCsv(csvText: string, sourceLabel: string): ParseResult {
+export function computeSubmissionTotal(
+  scores: Record<string, number | ''>,
+  criteria: RubricCriterion[]
+): number {
+  return criteria.reduce((sum, c) => sum + (Number(scores[c.id]) || 0), 0);
+}
+
+export function parseSubmissionsCsv(
+  csvText: string,
+  sourceLabel: string,
+  criteria: RubricCriterion[] = DEFAULT_DCN_CRITERIA
+): ParseResult {
   const rows = parseCsvRows(csvText);
   if (rows.length < 2) {
     return {
@@ -110,15 +128,45 @@ export function parseSubmissionsCsv(csvText: string, sourceLabel: string): Parse
 
   const hasDriveInCol7 = dataRows.some((r) => isDriveLink(r[6]));
   const col7Overwritten =
-    hasDriveInCol7 && headers[6]?.toLowerCase().includes('problem definition');
+    hasDriveInCol7 && Boolean(headers[6]?.toLowerCase().includes('problem definition'));
 
   const timestampIdx = findHeaderIndex(headers, ['timestamp', 'submitted']);
   const nameIdx = findHeaderIndex(headers, ['name of the student', 'student name', 'name']);
   const regIdx = findHeaderIndex(headers, ['register', 'roll', 'reg no', 'regno']);
-  const specIdx = findHeaderIndex(headers, ['specialization', 'branch', 'department', 'email']);
-  const videoHeaderIdx = findHeaderIndex(headers, ['screen recording', 'simulator', 'video']);
-  const docHeaderIdx = findHeaderIndex(headers, ['case study', 'document', 'report', 'pdf']);
+  const specIdx = findHeaderIndex(headers, [
+    'specialization',
+    'branch',
+    'department',
+    'section',
+    'email',
+  ]);
+  const videoHeaderIdx = findHeaderIndex(headers, [
+    'screen recording',
+    'simulator',
+    'video',
+    'demo',
+  ]);
+  const docHeaderIdx = findHeaderIndex(headers, [
+    'case study',
+    'document',
+    'report',
+    'assignment',
+    'pdf',
+    'file',
+  ]);
   const pDefIdx = findHeaderIndex(headers, ['problem definition']);
+  const remarksIdx = findHeaderIndex(headers, ['faculty remarks', 'remarks', 'feedback']);
+  const statusIdx = findHeaderIndex(headers, ['evaluation status', 'status']);
+
+  const criterionColIndices = criteria.map((criterion) => {
+    const labelPrefix = criterion.label.toLowerCase();
+    const matched = headers.findIndex(
+      (h, colIndex) =>
+        h.toLowerCase().includes(labelPrefix) &&
+        !dataRows.some((r) => isDriveLink(r[colIndex]))
+    );
+    return matched;
+  });
 
   const submissions: StudentSubmission[] = dataRows.map((cols, idx) => {
     const timestamp = (cols[timestampIdx >= 0 ? timestampIdx : 0] || '').trim();
@@ -132,7 +180,6 @@ export function parseSubmissionsCsv(csvText: string, sourceLabel: string): Parse
     let docUrl =
       docHeaderIdx >= 0 && !col7Overwritten ? (cols[docHeaderIdx] || '').trim() : '';
 
-    // Fallback: locate Drive links directly in row cells when headers are missing or overwritten
     if (!videoUrl || !docUrl) {
       const driveCols = cols
         .map((val, colIndex) => ({ val: val.trim(), colIndex }))
@@ -148,29 +195,32 @@ export function parseSubmissionsCsv(csvText: string, sourceLabel: string): Parse
       }
     }
 
-    // Score columns: if Col 7 was overwritten by Problem Definition header, grades start at index 7 (Col 8)
     const scoreStartIdx = col7Overwritten
       ? 7
       : pDefIdx >= 0 && !dataRows.some((r) => isDriveLink(r[pDefIdx]))
       ? pDefIdx
       : 7;
 
-    const c1 = parseScoreCell(cols[scoreStartIdx]);
-    const c2 = parseScoreCell(cols[scoreStartIdx + 1]);
-    const c3 = parseScoreCell(cols[scoreStartIdx + 2]);
-    const c4 = parseScoreCell(cols[scoreStartIdx + 3]);
-    const c5 = parseScoreCell(cols[scoreStartIdx + 4]);
+    const scores: Record<string, number | ''> = {};
+    criteria.forEach((criterion, cIdx) => {
+      const colIdx =
+        criterionColIndices[cIdx] >= 0
+          ? criterionColIndices[cIdx]
+          : scoreStartIdx + cIdx;
+      scores[criterion.id] = parseScoreCell(cols[colIdx], criterion.maxMarks);
+    });
 
-    const rawRemarks = (cols[scoreStartIdx + 6] || '').trim();
-    const rawStatus = normalizeStatus(cols[scoreStartIdx + 7]);
+    const fallbackRemarksIdx = scoreStartIdx + criteria.length + 1;
+    const fallbackStatusIdx = scoreStartIdx + criteria.length + 2;
 
-    const computedTotal =
-      (Number(c1) || 0) +
-      (Number(c2) || 0) +
-      (Number(c3) || 0) +
-      (Number(c4) || 0) +
-      (Number(c5) || 0);
+    const rawRemarks = (
+      cols[remarksIdx >= 0 ? remarksIdx : fallbackRemarksIdx] || ''
+    ).trim();
+    const rawStatus = normalizeStatus(
+      cols[statusIdx >= 0 ? statusIdx : fallbackStatusIdx]
+    );
 
+    const computedTotal = computeSubmissionTotal(scores, criteria);
     const isErrorRemark = rawRemarks.startsWith('Error:');
 
     return {
@@ -182,13 +232,7 @@ export function parseSubmissionsCsv(csvText: string, sourceLabel: string): Parse
       specialization,
       videoUrl,
       docUrl,
-      scores: {
-        problemDefinition: c1,
-        environmentalDescription: c2,
-        methodology: c3,
-        result: c4,
-        simulatorDemo: c5,
-      },
+      scores,
       total: computedTotal,
       remarks: isErrorRemark ? '' : rawRemarks,
       status: rawStatus,
@@ -211,21 +255,21 @@ function escapeCsvCell(value: string | number): string {
   return str;
 }
 
-export function exportSubmissionsToCsv(submissions: StudentSubmission[]): string {
+export function exportSubmissionsToCsv(
+  submissions: StudentSubmission[],
+  subject: SubjectConfig
+): string {
+  const maxTotal = getSubjectMaxMarks(subject);
   const headers = [
     'Timestamp',
     'Score',
     'Name of the Student',
     'Register Number',
     'Specialization',
-    'Screen recording demonstrating the simulator in operation',
-    'Case Study Document (Drive Link)',
-    'Problem Definition (10)',
-    'Environmental Description (10)',
-    'Methodology (10)',
-    'Result (10)',
-    'Simulator Demo (10)',
-    'Total Marks (50)',
+    'Simulator / Demo Link',
+    'Document / Report Link',
+    ...subject.criteria.map((c) => `${c.label} (${c.maxMarks})`),
+    `Total Marks (${maxTotal})`,
     'Faculty Remarks',
     'Evaluation Status',
   ];
@@ -233,26 +277,19 @@ export function exportSubmissionsToCsv(submissions: StudentSubmission[]): string
   const lines = [headers.map(escapeCsvCell).join(',')];
 
   for (const s of submissions) {
-    const total =
-      (Number(s.scores.problemDefinition) || 0) +
-      (Number(s.scores.environmentalDescription) || 0) +
-      (Number(s.scores.methodology) || 0) +
-      (Number(s.scores.result) || 0) +
-      (Number(s.scores.simulatorDemo) || 0);
+    const total = computeSubmissionTotal(s.scores, subject.criteria);
 
     const row = [
       s.timestamp,
-      s.status === 'Evaluated' || s.status === 'Auto-Evaluated' ? `${total} / 50` : '',
+      s.status === 'Evaluated' || s.status === 'Auto-Evaluated'
+        ? `${total} / ${maxTotal}`
+        : '',
       s.name,
       s.registerNumber,
       s.specialization,
       s.videoUrl,
       s.docUrl,
-      s.scores.problemDefinition,
-      s.scores.environmentalDescription,
-      s.scores.methodology,
-      s.scores.result,
-      s.scores.simulatorDemo,
+      ...subject.criteria.map((c) => s.scores[c.id] ?? ''),
       total,
       s.remarks,
       s.status,

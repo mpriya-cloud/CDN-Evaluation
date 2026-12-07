@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,36 +6,49 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  FileSpreadsheet,
   FileText,
   Link2,
   Loader2,
   Play,
+  Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Upload,
   Video,
 } from 'lucide-react';
 import { fetchApiJson } from '../lib/api';
-import { getDrivePreviewUrl, getDriveViewUrl } from '../lib/csv';
+import {
+  computeSubmissionTotal,
+  getDrivePreviewUrl,
+  getDriveViewUrl,
+} from '../lib/csv';
+import { getSubjectMaxMarks } from '../lib/subjects';
 import {
   EvaluationStatus,
-  RUBRIC_CRITERIA,
-  RubricScores,
   StudentSubmission,
+  SubjectConfig,
 } from '../types';
 
 interface SubmissionsWorkbenchProps {
+  subjects: SubjectConfig[];
+  activeSubject: SubjectConfig;
+  onSelectSubject: (subjectId: string) => void;
+  onOpenRubricsTab: () => void;
   submissions: StudentSubmission[];
   sourceLabel: string;
   initialSheetUrl: string;
   onUpdateSubmission: (updated: StudentSubmission) => void;
+  onAddSubmission: (submission: Omit<StudentSubmission, 'id' | 'rowNumber'>) => StudentSubmission;
   onLoadSheetCsv: (
     csvText: string,
     sourceLabel: string,
     sheetUrl: string
   ) => StudentSubmission[];
+  onImportCsv: (csvText: string, fileName: string) => StudentSubmission[];
   onResetDefault: () => void;
 }
 
@@ -47,6 +60,12 @@ interface AttachedFileState {
   mimeType: string;
   base64Data: string;
   sizeLabel: string;
+}
+
+interface EvaluateApiResponse {
+  scoresById?: Record<string, number>;
+  total?: number;
+  remarks?: string;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -88,13 +107,21 @@ function StatusDisplay({ status }: { status: EvaluationStatus }) {
 }
 
 export function SubmissionsWorkbench({
+  subjects,
+  activeSubject,
+  onSelectSubject,
+  onOpenRubricsTab,
   submissions,
   sourceLabel,
   initialSheetUrl,
   onUpdateSubmission,
+  onAddSubmission,
   onLoadSheetCsv,
+  onImportCsv,
   onResetDefault,
 }: SubmissionsWorkbenchProps) {
+  const subjectMaxMarks = getSubjectMaxMarks(activeSubject);
+
   const [selectedId, setSelectedId] = useState<string>(
     () => submissions[0]?.id ?? ''
   );
@@ -102,13 +129,19 @@ export function SubmissionsWorkbench({
   const [isLoadingSheet, setIsLoadingSheet] = useState(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
 
+  const [isAddingSubmission, setIsAddingSubmission] = useState(false);
+  const [newStudentName, setNewStudentName] = useState('');
+  const [newRegisterNumber, setNewRegisterNumber] = useState('');
+  const [newSpecialization, setNewSpecialization] = useState('');
+  const [newDocUrl, setNewDocUrl] = useState('');
+  const [newVideoUrl, setNewVideoUrl] = useState('');
+
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [evidenceTab, setEvidenceTab] = useState<EvidenceTab>('doc');
   const [showDocPreview, setShowDocPreview] = useState(false);
   const [showVideoPreview, setShowVideoPreview] = useState(false);
 
-  // Manual Upload / Paste Fallback inputs
   const [docTextInput, setDocTextInput] = useState('');
   const [videoTranscriptInput, setVideoTranscriptInput] = useState('');
   const [attachedDoc, setAttachedDoc] = useState<AttachedFileState | null>(null);
@@ -126,6 +159,22 @@ export function SubmissionsWorkbench({
 
   const [aiError, setAiError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSheetUrlInput(initialSheetUrl);
+    setSheetError(null);
+    setAiError(null);
+    setSaveNotice(null);
+    setBatchProgress(null);
+    setIsAddingSubmission(false);
+    setShowDocPreview(false);
+    setShowVideoPreview(false);
+    setDocTextInput('');
+    setVideoTranscriptInput('');
+    setAttachedDoc(null);
+    setAttachedMedia(null);
+    setSelectedId(submissions[0]?.id ?? '');
+  }, [activeSubject.id, initialSheetUrl]);
 
   const activeSubmission = useMemo(() => {
     return (
@@ -163,8 +212,10 @@ export function SubmissionsWorkbench({
     const avgScore =
       evaluatedList.length > 0
         ? (
-            evaluatedList.reduce((sum, s) => sum + s.total, 0) /
-            evaluatedList.length
+            evaluatedList.reduce(
+              (sum, s) => sum + computeSubmissionTotal(s.scores, activeSubject.criteria),
+              0
+            ) / evaluatedList.length
           ).toFixed(1)
         : '—';
 
@@ -174,7 +225,7 @@ export function SubmissionsWorkbench({
       needsAttention: failedCount + pendingCount,
       avgScore,
     };
-  }, [submissions]);
+  }, [submissions, activeSubject.criteria]);
 
   const activeIndex = activeSubmission
     ? submissions.findIndex((s) => s.id === activeSubmission.id)
@@ -192,24 +243,43 @@ export function SubmissionsWorkbench({
     setAttachedMedia(null);
   };
 
+  const buildRubricPayload = () =>
+    activeSubject.criteria.map(({ id, label, maxMarks, description }) => ({
+      id,
+      label,
+      maxMarks,
+      description,
+    }));
+
+  const mapResponseScores = (scoresById?: Record<string, number>) => {
+    const nextScores: Record<string, number | ''> = {};
+    for (const criterion of activeSubject.criteria) {
+      const raw = scoresById?.[criterion.id];
+      const numeric = Number(raw);
+      nextScores[criterion.id] = Number.isFinite(numeric)
+        ? Math.max(0, Math.min(criterion.maxMarks, Math.round(numeric)))
+        : 0;
+    }
+    return {
+      scores: nextScores,
+      total: computeSubmissionTotal(nextScores, activeSubject.criteria),
+    };
+  };
+
   const evaluateStudentFromDrive = async (
     student: StudentSubmission
   ): Promise<{ ok: boolean; error?: string }> => {
-    const { ok, data } = await fetchApiJson<{
-      problem_definition?: number;
-      environmental_description?: number;
-      methodology?: number;
-      result?: number;
-      simulator_demo?: number;
-      total?: number;
-      remarks?: string;
-    }>('/api/evaluate-drive', {
+    const { ok, data } = await fetchApiJson<EvaluateApiResponse>('/api/evaluate-drive', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         studentName: student.name,
         registerNumber: student.registerNumber,
         specialization: student.specialization,
+        subjectName: activeSubject.name,
+        assessmentTitle: activeSubject.assessmentTitle,
+        evaluatorRole: activeSubject.evaluatorRole,
+        rubric: buildRubricPayload(),
         docUrl: student.docUrl,
         videoUrl: student.videoUrl,
       }),
@@ -225,16 +295,11 @@ export function SubmissionsWorkbench({
       return { ok: false, error: errorMessage };
     }
 
+    const mapped = mapResponseScores(data.scoresById);
     onUpdateSubmission({
       ...student,
-      scores: {
-        problemDefinition: Number(data.problem_definition) || 0,
-        environmentalDescription: Number(data.environmental_description) || 0,
-        methodology: Number(data.methodology) || 0,
-        result: Number(data.result) || 0,
-        simulatorDemo: Number(data.simulator_demo) || 0,
-      },
-      total: Number(data.total) || 0,
+      scores: mapped.scores,
+      total: mapped.total,
       remarks: data.remarks || '',
       status: 'Auto-Evaluated',
       originalError: undefined,
@@ -247,7 +312,7 @@ export function SubmissionsWorkbench({
       (s) => s.status === 'Pending' || s.status === 'Failed'
     );
     if (queue.length === 0) {
-      setSaveNotice('All submissions in this sheet are already evaluated.');
+      setSaveNotice('All submissions in this subject are already evaluated.');
       return;
     }
 
@@ -346,7 +411,7 @@ export function SubmissionsWorkbench({
       }
 
       setSaveNotice(
-        `Loaded ${loadedSubmissions.length} submission row(s) from Google Sheets.`
+        `Loaded ${loadedSubmissions.length} submission row(s) into ${activeSubject.code}.`
       );
     } catch (err: unknown) {
       setSheetError(
@@ -362,6 +427,59 @@ export function SubmissionsWorkbench({
     handleLoadFromGoogleSheet(true);
   };
 
+  const handleCsvFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSheetError(null);
+    setAiError(null);
+    setBatchProgress(null);
+
+    try {
+      const text = await file.text();
+      const loaded = onImportCsv(text, file.name);
+      if (loaded.length === 0) {
+        setSheetError('The uploaded CSV has no student submission rows.');
+      } else {
+        setSelectedId(loaded[0].id);
+        setSaveNotice(`Imported ${loaded.length} row(s) from ${file.name}.`);
+      }
+    } catch (err: unknown) {
+      setSheetError(
+        err instanceof Error ? err.message : 'Unable to read CSV file.'
+      );
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleAddStudentSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const cleanName = newStudentName.trim();
+    if (!cleanName) return;
+
+    const created = onAddSubmission({
+      timestamp: new Date().toLocaleString(),
+      name: cleanName,
+      registerNumber: newRegisterNumber.trim(),
+      specialization: newSpecialization.trim() || 'General',
+      docUrl: newDocUrl.trim(),
+      videoUrl: newVideoUrl.trim(),
+      scores: {},
+      total: 0,
+      remarks: '',
+      status: 'Pending',
+    });
+
+    setNewStudentName('');
+    setNewRegisterNumber('');
+    setNewSpecialization('');
+    setNewDocUrl('');
+    setNewVideoUrl('');
+    setIsAddingSubmission(false);
+    handleSelectStudent(created.id);
+    setSaveNotice(`Added submission for ${created.name}.`);
+  };
+
   const handleSingleDriveAutoEvaluate = async () => {
     if (!activeSubmission) return;
     setIsAutoEvaluatingDrive(true);
@@ -374,7 +492,7 @@ export function SubmissionsWorkbench({
         setAiError(outcome.error || 'Drive auto-evaluation failed.');
       } else {
         setSaveNotice(
-          'Auto-evaluated directly from Google Drive files. Review and adjust scores if needed.'
+          `Auto-evaluated directly from Google Drive files using ${activeSubject.code} rubric.`
         );
       }
     } catch (err: unknown) {
@@ -390,25 +508,20 @@ export function SubmissionsWorkbench({
     batchCancelRef.current = true;
   };
 
-  const handleScoreChange = (key: keyof RubricScores, rawValue: string) => {
+  const handleScoreChange = (criterionId: string, maxMarks: number, rawValue: string) => {
     if (!activeSubmission) return;
     let nextVal: number | '' = '';
     if (rawValue !== '') {
-      const parsed = Math.max(0, Math.min(10, Math.round(Number(rawValue))));
+      const parsed = Math.max(0, Math.min(maxMarks, Math.round(Number(rawValue))));
       nextVal = Number.isFinite(parsed) ? parsed : 0;
     }
 
-    const updatedScores: RubricScores = {
+    const updatedScores: Record<string, number | ''> = {
       ...activeSubmission.scores,
-      [key]: nextVal,
+      [criterionId]: nextVal,
     };
 
-    const total =
-      (Number(updatedScores.problemDefinition) || 0) +
-      (Number(updatedScores.environmentalDescription) || 0) +
-      (Number(updatedScores.methodology) || 0) +
-      (Number(updatedScores.result) || 0) +
-      (Number(updatedScores.simulatorDemo) || 0);
+    const total = computeSubmissionTotal(updatedScores, activeSubject.criteria);
 
     onUpdateSubmission({
       ...activeSubmission,
@@ -427,21 +540,12 @@ export function SubmissionsWorkbench({
 
   const handleSaveAndNext = () => {
     if (!activeSubmission) return;
-    const finalizedScores: RubricScores = {
-      problemDefinition: Number(activeSubmission.scores.problemDefinition) || 0,
-      environmentalDescription:
-        Number(activeSubmission.scores.environmentalDescription) || 0,
-      methodology: Number(activeSubmission.scores.methodology) || 0,
-      result: Number(activeSubmission.scores.result) || 0,
-      simulatorDemo: Number(activeSubmission.scores.simulatorDemo) || 0,
-    };
+    const finalizedScores: Record<string, number | ''> = {};
+    for (const criterion of activeSubject.criteria) {
+      finalizedScores[criterion.id] = Number(activeSubmission.scores[criterion.id]) || 0;
+    }
 
-    const total =
-      Number(finalizedScores.problemDefinition) +
-      Number(finalizedScores.environmentalDescription) +
-      Number(finalizedScores.methodology) +
-      Number(finalizedScores.result) +
-      Number(finalizedScores.simulatorDemo);
+    const total = computeSubmissionTotal(finalizedScores, activeSubject.criteria);
 
     onUpdateSubmission({
       ...activeSubmission,
@@ -463,16 +567,11 @@ export function SubmissionsWorkbench({
     if (!activeSubmission) return;
     onUpdateSubmission({
       ...activeSubmission,
-      scores: {
-        problemDefinition: '',
-        environmentalDescription: '',
-        methodology: '',
-        result: '',
-        simulatorDemo: '',
-      },
+      scores: {},
       total: 0,
       remarks: '',
       status: 'Pending',
+      originalError: undefined,
     });
     setSaveNotice('Row reset to Pending.');
     setTimeout(() => setSaveNotice(null), 2000);
@@ -521,21 +620,17 @@ export function SubmissionsWorkbench({
     setAiError(null);
 
     try {
-      const { ok, data } = await fetchApiJson<{
-        problem_definition?: number;
-        environmental_description?: number;
-        methodology?: number;
-        result?: number;
-        simulator_demo?: number;
-        total?: number;
-        remarks?: string;
-      }>('/api/evaluate', {
+      const { ok, data } = await fetchApiJson<EvaluateApiResponse>('/api/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           studentName: activeSubmission.name,
           registerNumber: activeSubmission.registerNumber,
           specialization: activeSubmission.specialization,
+          subjectName: activeSubject.name,
+          assessmentTitle: activeSubject.assessmentTitle,
+          evaluatorRole: activeSubject.evaluatorRole,
+          rubric: buildRubricPayload(),
           documentText: docTextInput,
           videoTranscript: videoTranscriptInput,
           attachedDocument: attachedDoc
@@ -559,21 +654,16 @@ export function SubmissionsWorkbench({
         throw new Error(data.error || 'AI evaluation failed.');
       }
 
+      const mapped = mapResponseScores(data.scoresById);
       onUpdateSubmission({
         ...activeSubmission,
-        scores: {
-          problemDefinition: Number(data.problem_definition) || 0,
-          environmentalDescription: Number(data.environmental_description) || 0,
-          methodology: Number(data.methodology) || 0,
-          result: Number(data.result) || 0,
-          simulatorDemo: Number(data.simulator_demo) || 0,
-        },
-        total: Number(data.total) || 0,
+        scores: mapped.scores,
+        total: mapped.total,
         remarks: data.remarks || '',
         status: 'Auto-Evaluated',
         originalError: undefined,
       });
-      setSaveNotice('AI draft scores populated. Review and click Save & Next to confirm.');
+      setSaveNotice('AI draft scores populated. Review and click Save to confirm.');
     } catch (err: unknown) {
       setAiError(
         err instanceof Error ? err.message : 'Unable to complete AI rubric draft.'
@@ -598,32 +688,99 @@ export function SubmissionsWorkbench({
 
   return (
     <section className="mx-auto max-w-[1440px] px-6 py-6">
+      {/* Subject Selector Strip */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Subject
+          </span>
+          {subjects.map((subj) => {
+            const isSelected = subj.id === activeSubject.id;
+            const subjTotal = getSubjectMaxMarks(subj);
+            return (
+              <button
+                key={subj.id}
+                type="button"
+                onClick={() => onSelectSubject(subj.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  isSelected
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <span>{subj.code}</span>
+                <span className="mx-1.5 opacity-60" aria-hidden="true">·</span>
+                <span>{subj.name}</span>
+                <span className="ml-1.5 font-mono opacity-80 tabular-nums">
+                  ({subjTotal})
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenRubricsTab}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Add Subject / Edit Rubric</span>
+        </button>
+      </div>
+
       {/* Header & Action Controls */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
-            MCA CIA 2 Submission Queue
+            {activeSubject.code} — {activeSubject.assessmentTitle}
           </h1>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span>{activeSubject.name}</span>
+            <span aria-hidden="true">·</span>
             <span>Source: {sourceLabel}</span>
             <span aria-hidden="true">·</span>
-            <span>50-Mark DCN Rubric</span>
+            <span className="font-mono tabular-nums">
+              {subjectMaxMarks}-Mark Rubric ({activeSubject.criteria.length} criteria)
+            </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setBatchProgress(null);
-              setSheetError(null);
-              onResetDefault();
-            }}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+            onClick={() => setIsAddingSubmission((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reload Sample Sheet</span>
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{isAddingSubmission ? 'Cancel Add' : 'Add Submission'}</span>
           </button>
+
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0">
+            <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Upload CSV</span>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleCsvFileUpload}
+              className="hidden"
+            />
+          </label>
+
+          {activeSubject.id === 'dcn-ca2' && (
+            <button
+              type="button"
+              onClick={() => {
+                setBatchProgress(null);
+                setSheetError(null);
+                onResetDefault();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reload Sample</span>
+            </button>
+          )}
 
           {batchProgress?.running ? (
             <button
@@ -650,6 +807,118 @@ export function SubmissionsWorkbench({
         </div>
       </div>
 
+      {/* Add Manual Submission Form */}
+      {isAddingSubmission && (
+        <form
+          onSubmit={handleAddStudentSubmit}
+          className="mb-6 rounded-xl border border-blue-200 bg-white p-5"
+        >
+          <h2 className="font-display text-sm font-semibold text-slate-900">
+            Add Student Submission to {activeSubject.code}
+          </h2>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div>
+              <label
+                htmlFor="new-sub-name"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Student Name *
+              </label>
+              <input
+                id="new-sub-name"
+                type="text"
+                required
+                value={newStudentName}
+                onChange={(e) => setNewStudentName(e.target.value)}
+                placeholder="e.g. Ananya Rao"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="new-sub-reg"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Register Number
+              </label>
+              <input
+                id="new-sub-reg"
+                type="text"
+                value={newRegisterNumber}
+                onChange={(e) => setNewRegisterNumber(e.target.value)}
+                placeholder="e.g. 24MCA042"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="new-sub-spec"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Specialization
+              </label>
+              <input
+                id="new-sub-spec"
+                type="text"
+                value={newSpecialization}
+                onChange={(e) => setNewSpecialization(e.target.value)}
+                placeholder="e.g. Cloud & AI"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="new-sub-doc"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Document / Report Drive URL
+              </label>
+              <input
+                id="new-sub-doc"
+                type="url"
+                value={newDocUrl}
+                onChange={(e) => setNewDocUrl(e.target.value)}
+                placeholder="https://drive.google.com/..."
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="new-sub-video"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Demo / Recording Drive URL
+              </label>
+              <input
+                id="new-sub-video"
+                type="url"
+                value={newVideoUrl}
+                onChange={(e) => setNewVideoUrl(e.target.value)}
+                placeholder="https://drive.google.com/..."
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setIsAddingSubmission(false)}
+              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add to Queue</span>
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* Google Sheet Link Loader */}
       <form
         onSubmit={handleSheetSubmit}
@@ -665,7 +934,7 @@ export function SubmissionsWorkbench({
               type="url"
               value={sheetUrlInput}
               onChange={(e) => setSheetUrlInput(e.target.value)}
-              placeholder="Paste Google Sheet link (e.g. https://docs.google.com/spreadsheets/d/.../edit)"
+              placeholder={`Paste Google Sheet link for ${activeSubject.name} (e.g. https://docs.google.com/spreadsheets/d/.../edit)`}
               aria-label="Google Sheet Link"
               className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2.5 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
             />
@@ -697,7 +966,7 @@ export function SubmissionsWorkbench({
           </div>
         </div>
         <p className="mt-2 text-xs text-slate-500">
-          Ensure your Google Sheet and linked Drive submission files have sharing set to <span className="font-medium text-slate-700">Anyone with the link (Viewer)</span> so rows and submissions can be read automatically.
+          Or click <span className="font-medium text-slate-700">Upload CSV</span> above to import a responses spreadsheet for <span className="font-medium text-slate-700">{activeSubject.name}</span>. Ensure linked Google Sheets and Drive files are shared as <span className="font-medium text-slate-700">Anyone with the link (Viewer)</span>.
         </p>
         {sheetError && (
           <div className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900">
@@ -717,7 +986,7 @@ export function SubmissionsWorkbench({
             )}
             <span className="font-semibold">
               {batchProgress.running
-                ? `Evaluating row ${batchProgress.current} of ${batchProgress.total} from Drive links...`
+                ? `Evaluating row ${batchProgress.current} of ${batchProgress.total} using ${activeSubject.code} rubric...`
                 : 'Batch Drive evaluation finished.'}
             </span>
           </div>
@@ -757,7 +1026,9 @@ export function SubmissionsWorkbench({
           <div className="text-xs font-medium text-slate-500">Evaluated Average</div>
           <div className="mt-1 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
             {stats.avgScore}
-            <span className="ml-1 text-xs font-normal text-slate-500">/ 50</span>
+            <span className="ml-1 text-xs font-normal text-slate-500">
+              / {subjectMaxMarks}
+            </span>
           </div>
         </div>
       </div>
@@ -766,18 +1037,31 @@ export function SubmissionsWorkbench({
       {submissions.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-12 text-center">
           <p className="font-display text-base font-semibold text-slate-900">
-            No student rows loaded
+            No submissions loaded for {activeSubject.name}
           </p>
           <p className="mt-1 text-sm text-slate-600">
-            Paste a Google Sheets link above or reload the sample responses sheet.
+            Paste a Google Sheet link, upload a CSV file, or add a student submission manually to begin grading with your {subjectMaxMarks}-mark rubric.
           </p>
-          <button
-            type="button"
-            onClick={onResetDefault}
-            className="mt-4 inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
-          >
-            Load Sample Sheet
-          </button>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setIsAddingSubmission(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add First Submission</span>
+            </button>
+            {activeSubject.id === 'dcn-ca2' && (
+              <button
+                type="button"
+                onClick={onResetDefault}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Load Sample Sheet</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
@@ -827,6 +1111,10 @@ export function SubmissionsWorkbench({
               ) : (
                 filteredSubmissions.map((student) => {
                   const isSelected = activeSubmission?.id === student.id;
+                  const studentTotal = computeSubmissionTotal(
+                    student.scores,
+                    activeSubject.criteria
+                  );
                   return (
                     <button
                       key={student.id}
@@ -854,7 +1142,7 @@ export function SubmissionsWorkbench({
                       <div className="flex flex-col items-end gap-1 shrink-0">
                         <StatusDisplay status={student.status} />
                         <span className="font-mono text-xs font-medium text-slate-700 tabular-nums">
-                          {student.total} / 50
+                          {studentTotal} / {subjectMaxMarks}
                         </span>
                       </div>
                     </button>
@@ -879,7 +1167,7 @@ export function SubmissionsWorkbench({
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                       <span className="font-mono text-slate-700 tabular-nums">
-                        {activeSubmission.registerNumber}
+                        {activeSubmission.registerNumber || 'No Reg No'}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>{activeSubmission.specialization}</span>
@@ -981,7 +1269,7 @@ export function SubmissionsWorkbench({
                     }`}
                   >
                     <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Case Study Document</span>
+                    <span>Submission Document</span>
                   </button>
                   <button
                     type="button"
@@ -993,7 +1281,7 @@ export function SubmissionsWorkbench({
                     }`}
                   >
                     <Video className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Simulator Recording</span>
+                    <span>Demo / Recording</span>
                   </button>
                   <button
                     type="button"
@@ -1015,7 +1303,7 @@ export function SubmissionsWorkbench({
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-slate-900">
-                          Case Study Document Link
+                          Document / Report Link
                         </div>
                         <div className="mt-0.5 truncate font-mono text-xs text-slate-500">
                           {activeSubmission.docUrl || 'No document URL provided'}
@@ -1048,7 +1336,7 @@ export function SubmissionsWorkbench({
                     {showDocPreview && docPreviewUrl && (
                       <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
                         <iframe
-                          title={`${activeSubmission.name} Case Study Document`}
+                          title={`${activeSubmission.name} Submission Document`}
                           src={docPreviewUrl}
                           className="h-[360px] w-full"
                         />
@@ -1062,7 +1350,7 @@ export function SubmissionsWorkbench({
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-slate-900">
-                          Simulator Screen Recording
+                          Demo / Screen Recording
                         </div>
                         <div className="mt-0.5 truncate font-mono text-xs text-slate-500">
                           {activeSubmission.videoUrl || 'No video URL provided'}
@@ -1095,7 +1383,7 @@ export function SubmissionsWorkbench({
                     {showVideoPreview && videoPreviewUrl && (
                       <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
                         <iframe
-                          title={`${activeSubmission.name} Simulator Recording`}
+                          title={`${activeSubmission.name} Demo Recording`}
                           src={videoPreviewUrl}
                           className="h-[360px] w-full"
                           allow="autoplay"
@@ -1108,7 +1396,7 @@ export function SubmissionsWorkbench({
                 {evidenceTab === 'ai' && (
                   <div className="mt-4 space-y-4">
                     <p className="text-xs leading-relaxed text-slate-600">
-                      Fallback for restricted Drive links: attach this student’s PDF/DOCX or recording directly, or paste extracted text, to run AI rubric grading.
+                      Attach this student’s PDF/DOCX or recording directly, or paste extracted text, to grade against the <span className="font-semibold text-slate-800">{activeSubject.name}</span> rubric.
                     </p>
 
                     <div className="grid gap-3 sm:grid-cols-2">
@@ -1116,7 +1404,7 @@ export function SubmissionsWorkbench({
                         <span className="truncate font-medium text-slate-700">
                           {attachedDoc
                             ? `${attachedDoc.fileName} (${attachedDoc.sizeLabel})`
-                            : 'Attach Case Study PDF / DOCX / TXT'}
+                            : 'Attach Report PDF / DOCX / TXT'}
                         </span>
                         <Upload className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
                         <input
@@ -1131,7 +1419,7 @@ export function SubmissionsWorkbench({
                         <span className="truncate font-medium text-slate-700">
                           {attachedMedia
                             ? `${attachedMedia.fileName} (${attachedMedia.sizeLabel})`
-                            : 'Attach Simulator Audio / Video (<18MB)'}
+                            : 'Attach Demo Audio / Video (<18MB)'}
                         </span>
                         <Upload className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
                         <input
@@ -1149,14 +1437,14 @@ export function SubmissionsWorkbench({
                           htmlFor="doc-text-input"
                           className="block text-xs font-medium text-slate-700"
                         >
-                          Case Study Text (optional if file attached)
+                          Submission Document Text (optional if file attached)
                         </label>
                         <textarea
                           id="doc-text-input"
                           rows={4}
                           value={docTextInput}
                           onChange={(e) => setDocTextInput(e.target.value)}
-                          placeholder="Paste problem definition, IP addressing plan, configuration steps, and ping/traceroute outputs..."
+                          placeholder="Paste report text, problem formulation, methodology, and results..."
                           className="mt-1.5 w-full rounded-lg border border-slate-200 p-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                         />
                       </div>
@@ -1166,14 +1454,14 @@ export function SubmissionsWorkbench({
                           htmlFor="video-transcript-input"
                           className="block text-xs font-medium text-slate-700"
                         >
-                          Simulator Walkthrough Notes / Transcript
+                          Demo Walkthrough Notes / Transcript
                         </label>
                         <textarea
                           id="video-transcript-input"
                           rows={4}
                           value={videoTranscriptInput}
                           onChange={(e) => setVideoTranscriptInput(e.target.value)}
-                          placeholder="Paste spoken walkthrough transcript or observations from watching the simulator demo..."
+                          placeholder="Paste walkthrough transcript or observations from watching the demo..."
                           className="mt-1.5 w-full rounded-lg border border-slate-200 p-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                         />
                       </div>
@@ -1203,32 +1491,39 @@ export function SubmissionsWorkbench({
                 )}
               </div>
 
-              {/* 50-Mark Rubric Scoring Form */}
+              {/* Dynamic Subject Rubric Scoring Form */}
               <div className="rounded-xl border border-slate-200 bg-white p-6">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-                  <h3 className="font-display text-base font-semibold text-slate-900">
-                    50-Mark Rubric Assessment
-                  </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
+                  <div>
+                    <h3 className="font-display text-base font-semibold text-slate-900">
+                      {activeSubject.code} Rubric Assessment
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {activeSubject.name} · {activeSubject.criteria.length} criteria
+                    </p>
+                  </div>
                   <div className="font-mono text-lg font-bold text-slate-900 tabular-nums">
-                    {activeSubmission.total}
-                    <span className="ml-1 text-xs font-normal text-slate-500">/ 50</span>
+                    {computeSubmissionTotal(activeSubmission.scores, activeSubject.criteria)}
+                    <span className="ml-1 text-xs font-normal text-slate-500">
+                      / {subjectMaxMarks}
+                    </span>
                   </div>
                 </div>
 
                 <div className="divide-y divide-slate-100">
-                  {RUBRIC_CRITERIA.map((criterion, idx) => {
-                    const rawVal = activeSubmission.scores[criterion.key];
+                  {activeSubject.criteria.map((criterion, idx) => {
+                    const rawVal = activeSubmission.scores[criterion.id] ?? '';
                     const sliderVal = rawVal === '' ? 0 : Number(rawVal);
 
                     return (
-                      <div key={criterion.key} className="py-4">
+                      <div key={criterion.id} className="py-4">
                         <div className="flex flex-wrap items-center justify-between gap-4">
                           <div className="max-w-md">
                             <label
-                              htmlFor={`score-${criterion.key}`}
+                              htmlFor={`score-${criterion.id}`}
                               className="text-sm font-semibold text-slate-900"
                             >
-                              0{idx + 1}. {criterion.label}
+                              {String(idx + 1).padStart(2, '0')}. {criterion.label}
                             </label>
                             <p className="mt-0.5 text-xs text-slate-500">
                               {criterion.description}
@@ -1243,21 +1538,29 @@ export function SubmissionsWorkbench({
                               step={1}
                               value={sliderVal}
                               onChange={(e) =>
-                                handleScoreChange(criterion.key, e.target.value)
+                                handleScoreChange(
+                                  criterion.id,
+                                  criterion.maxMarks,
+                                  e.target.value
+                                )
                               }
                               aria-label={`${criterion.label} slider`}
                               className="h-1.5 w-28 cursor-pointer accent-blue-700"
                             />
                             <div className="flex items-center gap-1">
                               <input
-                                id={`score-${criterion.key}`}
+                                id={`score-${criterion.id}`}
                                 type="number"
                                 min={0}
                                 max={criterion.maxMarks}
                                 value={rawVal}
                                 placeholder="0"
                                 onChange={(e) =>
-                                  handleScoreChange(criterion.key, e.target.value)
+                                  handleScoreChange(
+                                    criterion.id,
+                                    criterion.maxMarks,
+                                    e.target.value
+                                  )
                                 }
                                 className="w-14 rounded-lg border border-slate-300 px-2 py-1.5 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
                               />
@@ -1284,7 +1587,7 @@ export function SubmissionsWorkbench({
                     rows={3}
                     value={activeSubmission.remarks}
                     onChange={(e) => handleRemarksChange(e.target.value)}
-                    placeholder="Enter concise feedback on topology, subnetting, protocol configuration, and simulator walkthrough..."
+                    placeholder={`Enter concise feedback on ${activeSubject.name} submission quality and demo...`}
                     className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                   />
                 </div>

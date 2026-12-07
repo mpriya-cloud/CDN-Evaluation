@@ -11,7 +11,7 @@ interface TopBarProps {
 export function TopBar({ activeTab, onTabChange, onExportCsv }: TopBarProps) {
   const navItems: Array<{ id: ActiveTab; label: string }> = [
     { id: 'submissions', label: 'Submissions' },
-    { id: 'rubric', label: 'Rubric Guide' },
+    { id: 'rubric', label: 'Subjects & Rubrics' },
   ];
 
   return (
@@ -25,7 +25,7 @@ export function TopBar({ activeTab, onTabChange, onExportCsv }: TopBarProps) {
           }}
           className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
         >
-          CA2 DCN Evaluator
+          CA2 Evaluator
         </a>
 
         <nav

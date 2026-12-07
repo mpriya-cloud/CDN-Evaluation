@@ -34,10 +34,58 @@ interface MediaPayload {
   fileName?: string;
 }
 
+interface RubricItemPayload {
+  id: string;
+  label: string;
+  maxMarks: number;
+  description: string;
+}
+
+const DEFAULT_RUBRIC: RubricItemPayload[] = [
+  {
+    id: 'problemDefinition',
+    label: 'Problem Definition',
+    maxMarks: 10,
+    description: 'Clarity of networking scenario, requirements, and objectives.',
+  },
+  {
+    id: 'environmentalDescription',
+    label: 'Environmental Description',
+    maxMarks: 10,
+    description:
+      'Topology architecture, IPv4/IPv6 addressing/subnetting plan, devices and protocols selected.',
+  },
+  {
+    id: 'methodology',
+    label: 'Methodology',
+    maxMarks: 10,
+    description:
+      'Step-by-step configuration logic (routing, VLANs, switching, security, or simulation setup).',
+  },
+  {
+    id: 'result',
+    label: 'Result',
+    maxMarks: 10,
+    description:
+      'Verification outputs (ping, traceroute, PDU simulation, throughput/delay analysis).',
+  },
+  {
+    id: 'simulatorDemo',
+    label: 'Simulator Demo',
+    maxMarks: 10,
+    description:
+      'Live simulator walkthrough demonstrating packet flow and conceptual understanding.',
+  },
+];
+
 interface EvaluateRequestBody {
   studentName?: string;
   registerNumber?: string;
   specialization?: string;
+  subjectName?: string;
+  assessmentTitle?: string;
+  evaluatorRole?: string;
+  rubric?: RubricItemPayload[];
   documentText?: string;
   videoTranscript?: string;
   attachedDocument?: MediaPayload | null;
@@ -48,6 +96,10 @@ interface EvaluateDriveRequestBody {
   studentName?: string;
   registerNumber?: string;
   specialization?: string;
+  subjectName?: string;
+  assessmentTitle?: string;
+  evaluatorRole?: string;
+  rubric?: RubricItemPayload[];
   docUrl?: string;
   videoUrl?: string;
 }
@@ -76,10 +128,24 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-function clampScore(value: unknown): number {
+function clampScore(value: unknown, maxMarks: number): number {
+  const max = Math.max(1, Math.round(Number(maxMarks) || 10));
   const n = Math.round(Number(value));
   if (!Number.isFinite(n)) return 0;
-  return Math.max(0, Math.min(10, n));
+  return Math.max(0, Math.min(max, n));
+}
+
+function normalizeRubric(raw?: RubricItemPayload[]): RubricItemPayload[] {
+  if (!Array.isArray(raw) || raw.length === 0) return DEFAULT_RUBRIC;
+  const cleaned = raw
+    .filter((item) => item && typeof item.id === 'string' && item.id.trim())
+    .map((item, idx) => ({
+      id: item.id.trim(),
+      label: (item.label || `Criterion ${idx + 1}`).trim(),
+      maxMarks: Math.max(1, Math.min(100, Math.round(Number(item.maxMarks) || 10))),
+      description: (item.description || '').trim(),
+    }));
+  return cleaned.length > 0 ? cleaned : DEFAULT_RUBRIC;
 }
 
 function extractDriveId(url: string | undefined): string | null {
@@ -302,18 +368,36 @@ async function runGeminiEvaluation(params: {
   studentName: string;
   registerNumber: string;
   specialization: string;
+  subjectName?: string;
+  assessmentTitle?: string;
+  evaluatorRole?: string;
+  rubric?: RubricItemPayload[];
   parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
 }) {
   const ai = getGeminiClient();
+  const rubric = normalizeRubric(params.rubric);
+  const totalMaxMarks = rubric.reduce((sum, item) => sum + item.maxMarks, 0);
+  const subjectLabel = (params.subjectName || 'Data Communication and Networks').trim();
+  const assessmentLabel = (params.assessmentTitle || 'Case Study & Demo').trim();
+  const roleLabel = (
+    params.evaluatorRole ||
+    `Professor evaluating a ${subjectLabel} (${assessmentLabel}) submission`
+  ).trim();
 
-  const systemInstruction = `You are an MCA Professor evaluating a postgraduate Data Communication and Networks (DCN) CA2 Case Study submission.
-Evaluate the student's Case Study Document and Simulator Walkthrough strictly on this 50-mark rubric:
-1. Problem Definition (0-10): Clarity of networking scenario, requirements, and objectives.
-2. Environmental Description (0-10): Topology architecture, IPv4/IPv6 addressing/subnetting plan, devices/protocols selected.
-3. Methodology (0-10): Step-by-step configuration logic (routing, VLANs, switching, security, or simulation setup).
-4. Result (0-10): Verification outputs (ping, traceroute, PDU simulation, throughput/delay analysis).
-5. Simulator Demo (0-10): Evidence from the simulator recording or transcript that the student demonstrated live simulator execution, packet flow, and understands the concepts. If video was missing, restricted, or exceeded size limits, score Simulator Demo conservatively (0-3) and note it in remarks.
+  const rubricLines = rubric
+    .map(
+      (item, idx) =>
+        `${idx + 1}. [id: "${item.id}"] ${item.label} (0-${item.maxMarks}): ${
+          item.description || 'Evaluate quality and completeness.'
+        }`
+    )
+    .join('\n');
 
+  const systemInstruction = `You are an ${roleLabel}.
+Evaluate the student's submission materials for ${subjectLabel} (${assessmentLabel}) strictly on this ${totalMaxMarks}-mark rubric:
+${rubricLines}
+
+For every criterion id listed above, return an integer score within its 0-to-maxMarks range. If a required video/demo or document artifact is missing, restricted, or unavailable, score the affected criteria conservatively and note it in remarks.
 Return 2-3 concise, constructive sentences in remarks tailored to the submitted evidence.`;
 
   const response = await ai.models.generateContent({
@@ -325,71 +409,59 @@ Return 2-3 concise, constructive sentences in remarks tailored to the submitted 
       responseSchema: {
         type: Type.OBJECT,
         properties: {
-          problem_definition: {
-            type: Type.INTEGER,
-            description: 'Score from 0 to 10 for Problem Definition.',
-          },
-          environmental_description: {
-            type: Type.INTEGER,
-            description: 'Score from 0 to 10 for Environmental Description.',
-          },
-          methodology: {
-            type: Type.INTEGER,
-            description: 'Score from 0 to 10 for Methodology.',
-          },
-          result: {
-            type: Type.INTEGER,
-            description: 'Score from 0 to 10 for Result.',
-          },
-          simulator_demo: {
-            type: Type.INTEGER,
-            description: 'Score from 0 to 10 for Simulator Demo.',
+          scores: {
+            type: Type.ARRAY,
+            description: 'One score entry for each criterion id in the rubric.',
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                criterionId: {
+                  type: Type.STRING,
+                  description: 'Exact criterion id from the rubric.',
+                },
+                score: {
+                  type: Type.INTEGER,
+                  description: 'Integer score between 0 and the criterion maxMarks.',
+                },
+              },
+              required: ['criterionId', 'score'],
+            },
           },
           remarks: {
             type: Type.STRING,
             description: '2-3 concise sentences of constructive faculty feedback.',
           },
         },
-        required: [
-          'problem_definition',
-          'environmental_description',
-          'methodology',
-          'result',
-          'simulator_demo',
-          'remarks',
-        ],
+        required: ['scores', 'remarks'],
       },
     },
   });
 
   const rawText = (response.text ?? '{}').trim();
   const parsed = JSON.parse(rawText) as {
-    problem_definition?: number;
-    environmental_description?: number;
-    methodology?: number;
-    result?: number;
-    simulator_demo?: number;
+    scores?: Array<{ criterionId?: string; score?: number }>;
     remarks?: string;
   };
 
-  const problem_definition = clampScore(parsed.problem_definition);
-  const environmental_description = clampScore(parsed.environmental_description);
-  const methodology = clampScore(parsed.methodology);
-  const result = clampScore(parsed.result);
-  const simulator_demo = clampScore(parsed.simulator_demo);
-  const total =
-    problem_definition +
-    environmental_description +
-    methodology +
-    result +
-    simulator_demo;
+  const returnedMap = new Map<string, number>();
+  if (Array.isArray(parsed.scores)) {
+    for (const entry of parsed.scores) {
+      if (entry && typeof entry.criterionId === 'string') {
+        returnedMap.set(entry.criterionId.trim(), Number(entry.score));
+      }
+    }
+  }
+
+  const scoresById: Record<string, number> = {};
+  let total = 0;
+  for (const item of rubric) {
+    const clamped = clampScore(returnedMap.get(item.id), item.maxMarks);
+    scoresById[item.id] = clamped;
+    total += clamped;
+  }
 
   return {
-    problem_definition,
-    environmental_description,
-    methodology,
-    result,
-    simulator_demo,
+    scoresById,
     total,
     remarks:
       typeof parsed.remarks === 'string' && parsed.remarks.trim()
@@ -554,6 +626,10 @@ ${videoTranscript || (body.attachedMedia ? '[See attached simulator media]' : 'N
       studentName,
       registerNumber,
       specialization,
+      subjectName: body.subjectName,
+      assessmentTitle: body.assessmentTitle,
+      evaluatorRole: body.evaluatorRole,
+      rubric: body.rubric,
       parts,
     });
 
@@ -631,6 +707,10 @@ ${videoContext}`,
       studentName,
       registerNumber,
       specialization,
+      subjectName: body.subjectName,
+      assessmentTitle: body.assessmentTitle,
+      evaluatorRole: body.evaluatorRole,
+      rubric: body.rubric,
       parts,
     });
 

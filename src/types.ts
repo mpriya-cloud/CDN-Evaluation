@@ -1,11 +1,27 @@
 export type EvaluationStatus = 'Pending' | 'Evaluated' | 'Auto-Evaluated' | 'Failed';
 
-export interface RubricScores {
-  problemDefinition: number | '';
-  environmentalDescription: number | '';
-  methodology: number | '';
-  result: number | '';
-  simulatorDemo: number | '';
+export interface RubricBandDetail {
+  exemplary: string;
+  proficient: string;
+  satisfactory: string;
+  needsWork: string;
+}
+
+export interface RubricCriterion {
+  id: string;
+  label: string;
+  maxMarks: number;
+  description: string;
+  bands?: RubricBandDetail;
+}
+
+export interface SubjectConfig {
+  id: string;
+  code: string;
+  name: string;
+  assessmentTitle: string;
+  evaluatorRole: string;
+  criteria: RubricCriterion[];
 }
 
 export interface StudentSubmission {
@@ -17,7 +33,7 @@ export interface StudentSubmission {
   specialization: string;
   videoUrl: string;
   docUrl: string;
-  scores: RubricScores;
+  scores: Record<string, number | ''>;
   total: number;
   remarks: string;
   status: EvaluationStatus;
@@ -30,42 +46,7 @@ export interface ParseResult {
   sourceLabel: string;
 }
 
-export interface RubricCriterion {
-  key: keyof RubricScores;
-  label: string;
-  maxMarks: number;
-  description: string;
+export interface SubjectWorkspaceState {
+  sheetUrl: string;
+  parseResult: ParseResult;
 }
-
-export const RUBRIC_CRITERIA: RubricCriterion[] = [
-  {
-    key: 'problemDefinition',
-    label: 'Problem Definition',
-    maxMarks: 10,
-    description: 'Clarity of networking scenario, requirements, and objectives.',
-  },
-  {
-    key: 'environmentalDescription',
-    label: 'Environmental Description',
-    maxMarks: 10,
-    description: 'Topology architecture, IPv4/IPv6 addressing/subnetting plan, devices and protocols selected.',
-  },
-  {
-    key: 'methodology',
-    label: 'Methodology',
-    maxMarks: 10,
-    description: 'Step-by-step configuration logic (routing, VLANs, switching, security, or simulation setup).',
-  },
-  {
-    key: 'result',
-    label: 'Result',
-    maxMarks: 10,
-    description: 'Verification outputs (ping, traceroute, PDU simulation, throughput/delay analysis).',
-  },
-  {
-    key: 'simulatorDemo',
-    label: 'Simulator Demo',
-    maxMarks: 10,
-    description: 'Live simulator walkthrough demonstrating packet flow and conceptual understanding.',
-  },
-];
